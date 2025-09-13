@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Audio Streamer</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            background: #f0f0f0;
+        }
+        .container {
+            text-align: center;
+            background: white;
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        .play-button {
+            background: #4CAF50;
+            border: none;
+            color: white;
+            padding: 15px 32px;
+            text-align: center;
+            text-decoration: none;
+            display: inline-block;
+            font-size: 16px;
+            margin: 4px 2px;
+            cursor: pointer;
+            border-radius: 5px;
+        }
+        .play-button:disabled {
+            background: #cccccc;
+            cursor: not-allowed;
+        }
+        .status {
+            margin-top: 20px;
+            font-size: 14px;
+            color: #666;
+        }
+        #visualizer {
+            width: 300px;
+            height: 100px;
+            margin: 20px auto;
+            background: #000;
+            border-radius: 5px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Audio Streamer</h1>
+        <button id="playButton" class="play-button" onclick="toggleAudio()">Play Audio</button>
+        <div id="visualizer"></div>
+        <div class="status" id="status">Ready to connect</div>
+        <div class="status">
+            <span id="clientCount">0</span> active connections
+        </div>
+    </div>
+
+    <script>
+        let ws = null;
+        let audioContext = null;
+        let isPlaying = false;
+        let audioQueue = [];
+        let sourceNode = null;
+
+        const playButton = document.getElementById('playButton');
+        const status = document.getElementById('status');
+        const visualizer = document.getElementById('visualizer');
+
+        async function initAudio() {
+            if (audioContext) return;
+            
+            audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            
+            if (audioContext.state === 'suspended') {
+                await audioContext.resume();
+            }
+        }
+
+        function connectWebSocket() {
+            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const wsUrl = `${protocol}//${window.location.host}/ws`;
+            
+            ws = new WebSocket(wsUrl);
+            
+            ws.onopen = function(event) {
+                status.textContent = 'Connected to audio stream';
+                console.log('WebSocket connected');
+            };
+            
+            ws.onmessage = function(event) {
+                if (event.data instanceof Blob) {
+                    event.data.arrayBuffer().then(buffer => {
+                        playAudioChunk(buffer);
+                    });
+                } else {
+                    const audioData = new Uint8Array(event.data);
+                    playAudioChunk(audioData.buffer);
+                }
+            };
+            
+            ws.onclose = function(event) {
+                status.textContent = 'Disconnected from stream';
+                console.log('WebSocket closed');
+                ws = null;
+            };
+            
+            ws.onerror = function(error) {
+                status.textContent = 'Connection error';
+                console.error('WebSocket error:', error);
+            };
+        }
+
+        async function playAudioChunk(arrayBuffer) {
+            if (!audioContext || !isPlaying) return;
+
+            try {
+                const audioBuffer = await audioContext.decodeAudioData(arrayBuffer.slice());
+                
+                const source = audioContext.createBufferSource();
+                source.buffer = audioBuffer;
+                source.connect(audioContext.destination);
+                source.start();
+                
+                visualizeAudio(audioBuffer);
+            } catch (error) {
+                const int32Array = new Int32Array(arrayBuffer);
+                const float32Array = new Float32Array(int32Array.length);
+                
+                for (let i = 0; i < int32Array.length; i++) {
+                    float32Array[i] = int32Array[i] / 2147483647;
+                }
+                
+                const audioBuffer = audioContext.createBuffer(2, float32Array.length / 2, 44100);
+                
+                for (let channel = 0; channel < 2; channel++) {
+                    const channelData = audioBuffer.getChannelData(channel);
+                    for (let i = 0; i < channelData.length; i++) {
+                        channelData[i] = float32Array[i * 2 + channel];
+                    }
+                }
+                
+                const source = audioContext.createBufferSource();
+                source.buffer = audioBuffer;
+                source.connect(audioContext.destination);
+                source.start();
+                
+                visualizeAudio(audioBuffer);
+            }
+        }
+
+        function visualizeAudio(audioBuffer) {
+            const canvas = document.getElementById('visualizer');
+            if (!canvas) {
+                const newCanvas = document.createElement('canvas');
+                newCanvas.id = 'visualizer';
+                newCanvas.width = 300;
+                newCanvas.height = 100;
+                visualizer.appendChild(newCanvas);
+            }
+            
+            const ctx = document.getElementById('visualizer').getContext('2d');
+            const data = audioBuffer.getChannelData(0);
+            
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, 300, 100);
+            
+            ctx.strokeStyle = '#0f0';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            
+            const step = data.length / 300;
+            for (let i = 0; i < 300; i++) {
+                const amplitude = data[Math.floor(i * step)] * 50 + 50;
+                if (i === 0) {
+                    ctx.moveTo(i, amplitude);
+                } else {
+                    ctx.lineTo(i, amplitude);
+                }
+            }
+            
+            ctx.stroke();
+        }
+
+        async function toggleAudio() {
+            if (!isPlaying) {
+                await initAudio();
+                connectWebSocket();
+                playButton.textContent = 'Stop Audio';
+                playButton.style.background = '#f44336';
+                isPlaying = true;
+            } else {
+                if (ws) {
+                    ws.close();
+                }
+                playButton.textContent = 'Play Audio';
+                playButton.style.background = '#4CAF50';
+                isPlaying = false;
+                status.textContent = 'Stopped';
+            }
+        }
+
+        window.addEventListener('beforeunload', function() {
+            if (ws) {
+                ws.close();
+            }
+        });
+    </script>
+</body>
+</html>
