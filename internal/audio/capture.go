@@ -15,13 +15,14 @@ import (
 const (
 	sampleRate      = 44100
 	channels        = 2
-	framesPerBuffer = 512
+	framesPerBuffer = 2048
 )
 
 type Capture struct {
 	stream   *portaudio.Stream
 	buffer   []float32
 	channels int
+	encoder  *Encoder
 }
 
 func NewCapture() *Capture {
@@ -95,6 +96,12 @@ func (c *Capture) Start(broadcast func([]byte)) error {
 	
 	c.channels = inputChannels
 	c.buffer = make([]float32, framesPerBuffer*inputChannels)
+	
+	var err2 error
+	c.encoder, err2 = NewEncoder(sampleRate, inputChannels)
+	if err2 != nil {
+		return err2
+	}
 
 	parameters := portaudio.StreamParameters{
 		Input: portaudio.StreamDeviceParameters{
@@ -126,17 +133,14 @@ func (c *Capture) captureLoop(broadcast func([]byte)) {
 			continue
 		}
 
-		data := make([]byte, len(c.buffer)*4)
-		for i, sample := range c.buffer {
-			bits := int32(sample * 2147483647)
-			data[i*4] = byte(bits)
-			data[i*4+1] = byte(bits >> 8)
-			data[i*4+2] = byte(bits >> 16)
-			data[i*4+3] = byte(bits >> 24)
+		encodedData, err := c.encoder.Encode(c.buffer)
+		if err != nil {
+			log.Printf("Opus encoding error: %v", err)
+			continue
 		}
 
-		broadcast(data)
-		time.Sleep(time.Millisecond * 5)
+		broadcast(encodedData)
+		time.Sleep(time.Millisecond * 20)
 	}
 }
 

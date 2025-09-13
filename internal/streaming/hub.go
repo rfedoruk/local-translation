@@ -16,9 +16,9 @@ var upgrader = websocket.Upgrader{
 }
 
 type Client struct {
-	hub    *Hub
-	conn   *websocket.Conn
-	send   chan []byte
+	hub  *Hub
+	conn *websocket.Conn
+	send chan []byte
 }
 
 const MaxClients = 200

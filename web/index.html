@@ -67,8 +67,12 @@
         let ws = null;
         let audioContext = null;
         let isPlaying = false;
-        let audioQueue = [];
-        let sourceNode = null;
+        let audioBuffer = [];
+        let bufferSize = 0;
+        let targetBufferSize = 88200; // 2 seconds at 44.1kHz
+        let nextPlayTime = 0;
+        let isBuffering = true;
+        let sequenceNumber = 0;
 
         const playButton = document.getElementById('playButton');
         const status = document.getElementById('status');
@@ -122,37 +126,82 @@
             if (!audioContext || !isPlaying) return;
 
             try {
-                const audioBuffer = await audioContext.decodeAudioData(arrayBuffer.slice());
+                const dataView = new DataView(arrayBuffer);
+                let offset = 0;
                 
-                const source = audioContext.createBufferSource();
-                source.buffer = audioBuffer;
-                source.connect(audioContext.destination);
-                source.start();
+                // Parse packet header
+                const packetSeq = dataView.getUint32(offset, true);
+                offset += 4;
+                const timestamp = dataView.getBigUint64(offset, true);
+                offset += 8;
+                const sampleCount = dataView.getUint32(offset, true);
+                offset += 4;
+                const sampleRate = dataView.getUint32(offset, true);  
+                offset += 4;
+                const channels = dataView.getUint32(offset, true);
+                offset += 4;
                 
-                visualizeAudio(audioBuffer);
-            } catch (error) {
-                const int32Array = new Int32Array(arrayBuffer);
-                const float32Array = new Float32Array(int32Array.length);
-                
-                for (let i = 0; i < int32Array.length; i++) {
-                    float32Array[i] = int32Array[i] / 2147483647;
+                // Check for packet loss
+                if (packetSeq !== sequenceNumber && sequenceNumber > 0) {
+                    console.warn(`Packet loss detected: expected ${sequenceNumber}, got ${packetSeq}`);
                 }
+                sequenceNumber = packetSeq + 1;
                 
-                const audioBuffer = audioContext.createBuffer(2, float32Array.length / 2, 44100);
+                const chunkBuffer = audioContext.createBuffer(channels, sampleCount, sampleRate);
                 
-                for (let channel = 0; channel < 2; channel++) {
-                    const channelData = audioBuffer.getChannelData(channel);
-                    for (let i = 0; i < channelData.length; i++) {
-                        channelData[i] = float32Array[i * 2 + channel];
+                // Deinterleave audio data
+                for (let i = 0; i < sampleCount; i++) {
+                    for (let channel = 0; channel < channels; channel++) {
+                        const sample = dataView.getFloat32(offset, true);
+                        const channelData = chunkBuffer.getChannelData(channel);
+                        channelData[i] = sample;
+                        offset += 4;
                     }
                 }
                 
-                const source = audioContext.createBufferSource();
-                source.buffer = audioBuffer;
-                source.connect(audioContext.destination);
-                source.start();
+                // Add to buffer
+                audioBuffer.push(chunkBuffer);
+                bufferSize += sampleCount;
                 
-                visualizeAudio(audioBuffer);
+                // Start playback when we have enough buffer
+                if (isBuffering && bufferSize >= targetBufferSize * 0.25) {
+                    isBuffering = false;
+                    nextPlayTime = audioContext.currentTime + 0.1; // Small delay to prevent clicks
+                    startBufferedPlayback();
+                    status.textContent = 'Playing (buffered)';
+                }
+                
+                visualizeAudio(chunkBuffer);
+                
+            } catch (error) {
+                console.error('Error processing audio chunk:', error);
+            }
+        }
+
+        function startBufferedPlayback() {
+            if (audioBuffer.length === 0 || !isPlaying || isBuffering) return;
+            
+            const buffer = audioBuffer.shift();
+            bufferSize -= buffer.length;
+            
+            const source = audioContext.createBufferSource();
+            source.buffer = buffer;
+            source.connect(audioContext.destination);
+            
+            // Schedule for seamless playback
+            const playTime = Math.max(nextPlayTime, audioContext.currentTime + 0.01);
+            source.start(playTime);
+            
+            nextPlayTime = playTime + buffer.duration;
+            
+            // Continue playback
+            const nextChunkTime = (buffer.duration * 1000) - 10; // Small overlap
+            setTimeout(startBufferedPlayback, nextChunkTime);
+            
+            // Check if buffer is running low
+            if (bufferSize < targetBufferSize * 0.1 && !isBuffering) {
+                isBuffering = true;
+                status.textContent = 'Buffering...';
             }
         }
 
@@ -192,14 +241,29 @@
         async function toggleAudio() {
             if (!isPlaying) {
                 await initAudio();
+                
+                // Reset buffer state
+                audioBuffer = [];
+                bufferSize = 0;
+                nextPlayTime = 0;
+                isBuffering = true;
+                sequenceNumber = 0;
+                
                 connectWebSocket();
                 playButton.textContent = 'Stop Audio';
                 playButton.style.background = '#f44336';
                 isPlaying = true;
+                status.textContent = 'Buffering...';
             } else {
                 if (ws) {
                     ws.close();
                 }
+                
+                // Clear buffer
+                audioBuffer = [];
+                bufferSize = 0;
+                isBuffering = true;
+                
                 playButton.textContent = 'Play Audio';
                 playButton.style.background = '#4CAF50';
                 isPlaying = false;
